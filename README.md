@@ -6,6 +6,8 @@
 **SideTOCer** は、Markdown を HTML に変換しながら、自動でTOC（目次）作成や見出し番号振りなど便利機能を付与できるデスクトップアプリです。
 Markdown 編集機能も一通り備えています。
 
+デスクトップ版に加えて、ビルド不要でブラウザ上で動作する[ブラウザ版](https://OtabiHirohito.github.io/SideTOCer/)も同梱しています。
+
 ![スクリーンショット](./screenshot1.png)
 
 ## 🚀 主な機能
@@ -19,6 +21,7 @@ Markdown 編集機能も一通り備えています。
 * **画像縮小**: 埋め込まれた画像を縮小できます。
 * **画像ライトボックス**: 画像をクリックすると拡大表示できます。リンク付き画像は通常のリンク動作を優先します。
 * **Mermaid 記法対応**: ` ```mermaid ` で記述されたダイアグラム（フローチャートやシーケンス図など）を自動でレンダリングして HTML に埋め込み・プレビュー表示できます。
+* **再編集用のMarkdown埋め込み**: 出力したHTMLにはMarkdown原本をgzip+Base64で埋め込み、画像には元パスを記録します。ブラウザでの表示はそのままに、後からMarkdownと画像へ復元できます。
 
 ### MD編集機能
 
@@ -28,8 +31,32 @@ Markdown 編集機能も一通り備えています。
 *  **ハイライト**: プレビュー側の文をドラッグ選択することでエディター側がハイライトされます。
 * **画像埋め込み**: ローカル画像を Markdown にドロップして、相対パスとして挿入できます。
 * **CSV ↔ Markdown テーブル変換**: CSV と Markdown テーブルを相互変換するツールを内蔵しています。
+* **未保存の保護**: 未保存の変更がある状態で別のMarkdownやHTMLを開くとき、保存するか確認します。
+* **HTMLから復元**: SideTOCerで出力したHTMLを `開く` で選択すると、埋め込まれたMarkdownを復元して編集を再開できます。確認ダイアログで「はい」を選ぶとBase64画像もHTMLの隣へ書き出し（既存ファイルは上書きしません）、「いいえ」を選ぶとMarkdownのみ復元します。
 
-## 📋 動作要件
+## 🌐 ブラウザ版
+
+[ブラウザ版](https://github.com/OtabiHirohito/SideTOCer/tree/master/web)  
+Markdown 編集・プレビュー・目次・検索置換・CSV変換・画像ドロップ・HTML出力に加え、
+デスクトップ版と相互互換の「HTMLからMarkdownを復元」に対応しています。
+
+### 起動方法
+
+```bash
+# リポジトリのルートで
+python -m http.server 8000 -d web
+# → http://localhost:8000/
+```
+
+`web/index.html` を直接開くこともできます（一部の保存機能がダウンロード方式になります）。
+GitHub Pages で公開する場合は、**Settings → Pages** で `main` ブランチの `/web` フォルダを指定してください。
+
+Chrome / Edge では上書き保存や画像フォルダの読み込み・書き出しも利用できます。
+なお、`CompressionStream` に対応していない古いブラウザでは HTML保存時に互換性の警告が表示され、
+出力した HTML はデスクトップ版では復元できません（ブラウザ版では復元できます）。
+詳しい機能一覧・記法の違い・制限事項は [ブラウザ版README.md](./web/README.md) をご覧ください。
+
+## 📋 動作要件（デスクトップ版）
 
 * **OS**: Windows 10 / 11 (64bit)
 * **ランタイム**: [.NET 8.0 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0)
@@ -42,6 +69,8 @@ Markdown 編集機能も一通り備えています。
 3. 右側のプレビューで内容を確認します。
 4. 必要に応じて、見出し番号振り、ダークモード、アコーディオン一括操作、上に戻るボタン、画像縮小を切り替えます。
 5. `HTML保存` で、目次付きのHTMLを出力します。
+6. 出力したHTMLを再編集したい場合は、`開く` でそのHTMLを選択するとMarkdownが復元されます。画像を保存するか確認されるので、「はい」でHTMLの隣へ書き出し、「いいえ」ならMarkdownのみ復元します（受け取った相手も同様に編集できます）。
+
 ## 📦 インストール / 開発
 
 ### インストール方法
@@ -75,8 +104,8 @@ Markdown 編集機能も一通り備えています。
    このソフトを気に入っていただけた場合は、よろしければ以下の寄付先への支援をご検討ください。
 <sub>本ソフトおよび制作者はリンク先の組織とは一切関係がございません。</sub>
 
-* [寄付先1](https://www.savechildren.or.jp/contribute/ "セーブ・ザ・チルドレン")
-* [寄付先2](https://arkbark.net/support/donate/ "Animal Refuge Kansai")
+- [寄付先一覧](https://otabihirohito.github.io/DonationDirectory/)
+- [ランダム寄付先](https://otabihirohito.github.io/DonationDirectory/random.html)
 
 ## 📄 ライセンス
 

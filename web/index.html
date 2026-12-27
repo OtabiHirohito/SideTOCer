@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SideTOCer Web — MD → HTML</title>
+<link rel="icon" href="favicon.ico" type="image/x-icon" sizes="16x16 24x24 32x32 48x48 64x64 128x128 256x256">
+<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
+<link rel="stylesheet" href="app.css">
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script src="vendor/markdown-it.min.js"></script>
+<script src="vendor/markdown-it-footnote.min.js"></script>
+<script src="vendor/markdown-it-task-lists.min.js"></script>
+<script src="vendor/markdown-it-deflist.min.js"></script>
+<script src="vendor/markdown-it-abbr.min.js"></script>
+<script src="vendor/markdown-it-sub.min.js"></script>
+<script src="vendor/markdown-it-sup.min.js"></script>
+<script src="vendor/markdown-it-mark.min.js"></script>
+<script src="app.js" defer></script>
+</head>
+<body>
+
+<noscript>
+    <div style="padding:24px;font-family:sans-serif">
+        このアプリを利用するには JavaScript を有効にしてください。
+    </div>
+</noscript>
+
+<header id="app-header">
+    <div class="header-group">
+        <button id="btn-open" class="hbtn" title="Markdown / SideTOCer HTML を開く (Ctrl+O)">開く</button>
+        <button id="btn-save" class="hbtn" title="上書き保存 (Ctrl+S)">保存</button>
+        <button id="btn-save-as" class="hbtn" title="名前を付けて保存 (Ctrl+Shift+S)">名前を付けて保存</button>
+        <button id="btn-clear" class="hbtn">クリア</button>
+        <button id="btn-csv" class="hbtn">CSV↔MD変換</button>
+    </div>
+
+    <div class="header-group header-options">
+        <span id="doc-status" class="doc-status" title=""></span>
+
+        <label class="chk"><input type="checkbox" id="opt-accordion" checked> ｱｺｰﾃﾞｨｵﾝ一括操作</label>
+        <label class="chk"><input type="checkbox" id="opt-backtotop" checked> 上に戻るﾎﾞﾀﾝ</label>
+
+        <span class="chk-group">
+            <label class="chk"><input type="checkbox" id="opt-autonumber"> 見出し番号振り</label>
+            <label class="chk chk-sub"><input type="checkbox" id="opt-h2base"> └ H2を第1章にする</label>
+        </span>
+
+        <span class="chk-group">
+            <label class="chk"><input type="checkbox" id="opt-darkmode"> ﾀﾞｰｸﾓｰﾄﾞ</label>
+            <label class="chk chk-sub"><input type="checkbox" id="opt-htmllight"> └ HTML保存はﾗｲﾄﾓｰﾄﾞ</label>
+        </span>
+
+        <label class="chk"><input type="checkbox" id="opt-halfimage"> 画像縮小</label>
+    </div>
+
+    <button id="btn-export" class="hbtn primary" title="目次付きのHTMLを保存">HTML保存</button>
+</header>
+
+<div id="search-bar" hidden>
+    <label for="search-input" class="search-label">検索</label>
+    <input id="search-input" type="search" class="search-input" autocomplete="off" spellcheck="false">
+    <span id="search-nav-controls">
+        <button id="btn-search-prev" class="sbtn">前へ</button>
+        <button id="btn-search-next" class="sbtn">次へ</button>
+    </span>
+    <span id="replace-controls" hidden>
+        <label for="replace-input" class="search-label">置換</label>
+        <input id="replace-input" type="text" class="search-input" autocomplete="off" spellcheck="false">
+        <button id="btn-replace-all" class="sbtn">一括置換</button>
+    </span>
+    <span class="search-hint">[Enter]次へ　[Esc]閉じる</span>
+    <button id="btn-close-search" class="sbtn close" aria-label="閉じる">✕</button>
+</div>
+
+<div id="workspace">
+    <section class="pane pane-editor">
+        <div class="pane-header">
+            <span class="pane-title">MARKDOWN エディタ</span>
+            <span class="pane-header-actions">
+                <button id="btn-image-folder" class="linkbtn" title="画像フォルダを読み込み、Markdown内の相対パスと対応づけます">画像フォルダ</button>
+                <span id="editor-metrics" class="metrics"></span>
+            </span>
+        </div>
+        <textarea id="editor" spellcheck="false" autocomplete="off" autocapitalize="off"
+                  placeholder="ここにMarkdownを入力するか、.md / .html ファイルをドロップしてください"></textarea>
+    </section>
+
+    <div id="splitter" title="ドラッグで目次パネルの幅を調整"></div>
+
+    <section class="pane pane-toc">
+        <div class="pane-header">
+            <span class="pane-title">目次</span>
+            <span id="toc-count" class="metrics"></span>
+        </div>
+        <nav id="toc-list" aria-label="目次"></nav>
+        <div id="toc-actions">
+            <button id="btn-expand-all">すべて開く</button>
+            <button id="btn-collapse-all">すべて閉じる</button>
+        </div>
+    </section>
+
+    <section class="pane pane-preview">
+        <div class="pane-header"><span class="pane-title">プレビュー</span></div>
+        <div id="preview-scroll">
+            <div id="markdown-body"></div>
+        </div>
+        <button id="btn-back-to-top" title="上に戻る">↑</button>
+    </section>
+</div>
+
+<input type="file" id="file-input" accept=".md,.markdown,.html,.htm,text/markdown,text/html" hidden>
+<div id="modal-root"></div>
+<div id="toast-root" aria-live="polite"></div>
+
+</body>
+</html>

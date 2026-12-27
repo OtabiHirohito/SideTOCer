@@ -30,6 +30,8 @@ namespace SideTOCer
         // ── フィールド ──
         private string? _markdownBaseDirectory;
         private string? _currentMarkdownPath;
+        private string? _sourceHtmlPath;
+        private bool _restoredFromHtml;
         private bool _isDirty;
         private bool _isSearching;
         private readonly ConcurrentDictionary<string, string> _base64Cache = new();
@@ -1195,8 +1197,13 @@ namespace SideTOCer
 
                 if (isExport)
                 {
-                    // HTMLエクスポート時は画像をBase64形式で直接埋め込む
-                    return GetBase64ImageTag(m, src);
+                    // HTMLエクスポート時は画像をBase64形式で直接埋め込み、
+                    // 受け取った側が画像を復元できるよう元パスを属性に残す
+                    var tag = GetBase64ImageTag(m, src);
+                    if (tag == m.Value) return m.Value;
+
+                    var encodedSrc = System.Net.WebUtility.HtmlEncode(src);
+                    return tag.Insert(4, $" {MarkdownSourceCodec.ImageSourceAttribute}=\"{encodedSrc}\"");
                 }
                 else
                 {
@@ -1279,7 +1286,10 @@ namespace SideTOCer
         {
             if (_currentMarkdownPath == null)
             {
-                DocumentStatusText.Text = "";
+                // HTMLから復元した場合はMarkdownの保存先が未定なので、元HTML名を表示する
+                DocumentStatusText.Text = _sourceHtmlPath == null
+                    ? ""
+                    : $"{(_isDirty ? "*" : "")}{Path.GetFileName(_sourceHtmlPath)}{(_restoredFromHtml ? "（HTMLから復元）" : "")}";
             }
             else
             {
@@ -1287,6 +1297,10 @@ namespace SideTOCer
                 var dirtyMark = _isDirty ? "*" : ""; // 変更がある場合はアスタリスクを表示
                 DocumentStatusText.Text = $"{dirtyMark}{fileName}";
             }
+
+            DocumentStatusText.ToolTip = string.IsNullOrEmpty(DocumentStatusText.Text)
+                ? null
+                : DocumentStatusText.Text;
         }
 
         // ── HTML保存 ──
@@ -1307,9 +1321,11 @@ namespace SideTOCer
             var dlg = new SaveFileDialog
             {
                 Filter = "HTML ファイル|*.html",
-                FileName = _currentMarkdownPath == null
-                    ? "document.html"
-                    : Path.ChangeExtension(Path.GetFileName(_currentMarkdownPath), ".html"),
+                FileName = _currentMarkdownPath != null
+                    ? Path.ChangeExtension(Path.GetFileName(_currentMarkdownPath), ".html")
+                    : _sourceHtmlPath != null
+                        ? Path.GetFileName(_sourceHtmlPath)
+                        : "document.html",
                 Title = "HTMLファイルを保存"
             };
             if (dlg.ShowDialog() != true) return;
@@ -1464,6 +1480,9 @@ namespace SideTOCer
             exportHtml.AppendLine("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1.0\">");
             exportHtml.AppendLine("<script src=\"https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js\"></script>");
             exportHtml.AppendLine($"<title>{title}</title>");
+            // 再編集用にMarkdown原本をgzip+Base64で埋め込む（ブラウザでは実行されない）
+            exportHtml.AppendLine("<!-- SideTOCer: Markdown source (gzip+base64). このHTMLをSideTOCerで開くとMarkdownを復元できます。 -->");
+            exportHtml.AppendLine($"<script type=\"text/x-sidetocer-markdown\" id=\"{MarkdownSourceCodec.SourceElementId}\">{MarkdownSourceCodec.Compress(md)}</script>");
             exportHtml.AppendLine($"<style>{exportCss}</style>");
             exportHtml.AppendLine("</head>");
 
@@ -1630,6 +1649,7 @@ namespace SideTOCer
             exportHtml.AppendLine("</html>");
 
             File.WriteAllText(dlg.FileName, exportHtml.ToString(), Encoding.UTF8);
+            _sourceHtmlPath = dlg.FileName;
             MessageBox.Show($"保存しました:\n{dlg.FileName}", "完了", MessageBoxButton.OK,
            MessageBoxImage.Information);
         }
@@ -1689,8 +1709,8 @@ namespace SideTOCer
         {
             var dlg = new OpenFileDialog
             {
-                Filter = "Markdown ファイル|*.md;*.markdown|すべてのファイル|*.*",
-                Title = "Markdownファイルを開く"
+                Filter = "Markdown / SideTOCer HTML|*.md;*.markdown;*.html;*.htm|Markdown ファイル|*.md;*.markdown|SideTOCer HTML|*.html;*.htm|すべてのファイル|*.*",
+                Title = "Markdown / HTMLファイルを開く"
             };
             if (dlg.ShowDialog() != true) return;
             LoadMarkdownFile(dlg.FileName);
@@ -1698,17 +1718,96 @@ namespace SideTOCer
 
         /// <summary>
         /// 指定されたパスからMarkdownファイルを読み込み、エディタとプレビューを更新します。
+        /// HTMLの場合は、SideTOCerが埋め込んだMarkdown原本を復元して読み込みます。
         /// </summary>
         private void LoadMarkdownFile(string path)
         {
-            _base64Cache.Clear();
-            _currentMarkdownPath = path;
-            _markdownBaseDirectory = Path.GetDirectoryName(path);
+            // 未保存の変更があるまま読み込むと現在の編集内容が失われるため、先に確認する
+            if (!ConfirmUnsavedChanges()) return;
 
-            Editor.Text = File.ReadAllText(path, Encoding.UTF8);
+            var ext = Path.GetExtension(path).ToLowerInvariant();
+            var isHtml = ext is ".html" or ".htm";
+            string text;
+            ImageExtractionResult? extraction = null;
+
+            if (isHtml)
+            {
+                var htmlText = File.ReadAllText(path, Encoding.UTF8);
+                var restored = MarkdownSourceCodec.ExtractMarkdown(htmlText);
+                if (restored == null)
+                {
+                    MessageBox.Show(
+                        "このHTMLファイルにはSideTOCerのMarkdownが埋め込まれていません。\n" +
+                        "SideTOCerの「HTML保存」で出力したHTMLを開いてください。",
+                        "開けません", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+
+                // 埋め込み画像は、ユーザーが希望した場合のみHTMLの隣へ書き出す
+                var embeddedImageCount = MarkdownSourceCodec.CountEmbeddedImages(htmlText);
+                if (embeddedImageCount > 0)
+                {
+                    var answer = MessageBox.Show(
+                        $"HTML内の画像を{embeddedImageCount}件保存しますか？\n\n" +
+                        $"保存先: {Path.GetDirectoryName(path)}\n" +
+                        "（既存ファイルは上書きしません）\n\n" +
+                        "「いいえ」を選ぶと、画像は保存せずMarkdownのみ復元します。",
+                        "画像の保存", MessageBoxButton.YesNo, MessageBoxImage.Question);
+
+                    if (answer == MessageBoxResult.Yes)
+                    {
+                        extraction = MarkdownSourceCodec.ExtractImages(htmlText, path, restored);
+                        text = extraction.Markdown;
+                    }
+                    else
+                    {
+                        text = restored;
+                    }
+                }
+                else
+                {
+                    text = restored;
+                }
+            }
+            else
+            {
+                text = File.ReadAllText(path, Encoding.UTF8);
+            }
+
+            _base64Cache.Clear();
+            _markdownBaseDirectory = Path.GetDirectoryName(path);
+            if (isHtml)
+            {
+                // HTMLから復元したMarkdownの保存先は未定なので、Ctrl+SでHTMLを上書きしないようパスを持たせない
+                _currentMarkdownPath = null;
+                _sourceHtmlPath = path;
+                _restoredFromHtml = true;
+            }
+            else
+            {
+                _currentMarkdownPath = path;
+                _sourceHtmlPath = null;
+                _restoredFromHtml = false;
+            }
+
+            Editor.Text = text;
             _isDirty = false;
             UpdateDocumentStatus();
             RenderPreview();
+
+            // 画像の書き出しに失敗した場合だけ通知する（成功時は確認ダイアログで完結）
+            if (extraction != null && extraction.Failures.Count > 0)
+            {
+                var message = new StringBuilder();
+                message.AppendLine($"画像を{extraction.Saved}件保存しましたが、{extraction.Failures.Count}件は保存できませんでした。");
+                if (extraction.Skipped > 0)
+                {
+                    message.AppendLine($"既存の{extraction.Skipped}件は上書きしていません。");
+                }
+                message.Append($"保存先: {Path.GetDirectoryName(path)}");
+
+                MessageBox.Show(message.ToString(), "画像の保存", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
         }
 
         private void BtnSave_Click(object sender, RoutedEventArgs e)
@@ -1719,6 +1818,26 @@ namespace SideTOCer
         private void BtnSaveAs_Click(object sender, RoutedEventArgs e)
         {
             SaveMarkdownAs();
+        }
+
+        /// <summary>
+        /// 未保存の変更がある場合に保存するか確認します。
+        /// 保存または破棄を選んだ場合はtrue、キャンセル（または保存中止）はfalseを返します。
+        /// </summary>
+        private bool ConfirmUnsavedChanges()
+        {
+            if (!_isDirty) return true;
+
+            var result = MessageBox.Show(
+                "現在のMarkdownに保存されていない変更があります。\n保存しますか？",
+                "確認", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+
+            return result switch
+            {
+                MessageBoxResult.Yes => SaveMarkdown(),
+                MessageBoxResult.No => true,
+                _ => false
+            };
         }
 
         /// <summary>
@@ -1743,7 +1862,11 @@ namespace SideTOCer
             var dlg = new SaveFileDialog
             {
                 Filter = "Markdown ファイル|*.md|Markdown ファイル|*.markdown|すべてのファイル|*.*",
-                FileName = _currentMarkdownPath == null ? "document.md" : Path.GetFileName(_currentMarkdownPath),
+                FileName = _currentMarkdownPath != null
+                    ? Path.GetFileName(_currentMarkdownPath)
+                    : _sourceHtmlPath != null
+                        ? Path.ChangeExtension(Path.GetFileName(_sourceHtmlPath), ".md")
+                        : "document.md",
                 InitialDirectory = _markdownBaseDirectory,
                 Title = "Markdownファイルを保存"
             };
@@ -1751,6 +1874,8 @@ namespace SideTOCer
             if (dlg.ShowDialog() != true) return false;
 
             _currentMarkdownPath = dlg.FileName;
+            _sourceHtmlPath = null;
+            _restoredFromHtml = false;
             _markdownBaseDirectory = Path.GetDirectoryName(dlg.FileName);
             WriteMarkdownFile(dlg.FileName);
             return true;
@@ -1782,6 +1907,8 @@ namespace SideTOCer
                     MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
             {
                 _currentMarkdownPath = null;
+                _sourceHtmlPath = null;
+                _restoredFromHtml = false;
                 _markdownBaseDirectory = null;
                 _isDirty = false;
                 DocumentStatusText.Text = "";
@@ -1995,22 +2122,11 @@ namespace SideTOCer
         /// </summary>
         protected override void OnClosing(CancelEventArgs e)
         {
-            if (_isDirty)
+            if (!ConfirmUnsavedChanges())
             {
-                var result = MessageBox.Show("変更を保存しますか？", "確認", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
-                if (result == MessageBoxResult.Yes)
-                {
-                    if (!SaveMarkdown())
-                    {
-                        e.Cancel = true;
-                    }
-                }
-                else if (result == MessageBoxResult.Cancel)
-                {
-                    e.Cancel = true;
-                }
+                e.Cancel = true;
             }
-            if (!e.Cancel)
+            else
             {
                 SaveSettings();
             }
@@ -2063,6 +2179,7 @@ namespace SideTOCer
         private void ProcessDroppedFiles(string[] files)
         {
             string? mdFile = null;
+            string? htmlFile = null;
             var imageExtensions = new[] { ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg" };
             var imageFiles = new List<string>();
 
@@ -2073,16 +2190,21 @@ namespace SideTOCer
                 {
                     if (mdFile == null) mdFile = f;
                 }
+                else if (ext is ".html" or ".htm")
+                {
+                    if (htmlFile == null) htmlFile = f;
+                }
                 else if (imageExtensions.Contains(ext))
                 {
                     imageFiles.Add(f);
                 }
             }
 
-            // Markdownファイルがあれば優先的に読み込む
-            if (mdFile != null)
+            // Markdownファイルを優先し、なければSideTOCerのHTMLを読み込む
+            var fileToOpen = mdFile ?? htmlFile;
+            if (fileToOpen != null)
             {
-                LoadMarkdownFile(mdFile);
+                LoadMarkdownFile(fileToOpen);
             }
 
             // 画像ファイルがあればエディタに挿入
@@ -2094,15 +2216,14 @@ namespace SideTOCer
                     var name = Path.GetFileNameWithoutExtension(img);
                     // 現在のファイルからの相対パスに変換を試みる
                     string path = img;
-                    if (_currentMarkdownPath != null)
+                    var baseDir = _currentMarkdownPath != null
+                        ? Path.GetDirectoryName(_currentMarkdownPath)
+                        : _markdownBaseDirectory;
+                    if (baseDir != null)
                     {
                         try
                         {
-                            var mdDir = Path.GetDirectoryName(_currentMarkdownPath);
-                            if (mdDir != null)
-                            {
-                                path = Path.GetRelativePath(mdDir, img);
-                            }
+                            path = Path.GetRelativePath(baseDir, img);
                         }
                         catch { }
                     }
@@ -2137,7 +2258,8 @@ namespace SideTOCer
                 "## 使い方\n\n" +
                 "1. 左のエディタにMarkdownを入力する\n" +
                 "2. `開く` でファイルを読み込む\n" +
-                "3. `HTML保存` でエクスポート\n\n" +
+                "3. `HTML保存` でエクスポート\n" +
+                "4. 保存したHTMLを `開く` で選ぶとMarkdownを復元できる（画像保存の確認あり）\n\n" +
                 "## 対応記法\n\n" +
                 "### インライン\n\n" +
                 "- **太字** `**text**`\n" +
