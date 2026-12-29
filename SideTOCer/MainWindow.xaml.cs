@@ -10,6 +10,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using Markdig;
+using Markdig.Extensions.AutoIdentifiers;
 using Markdig.Renderers;
 using Markdig.Renderers.Html;
 using Markdig.Syntax;
@@ -42,11 +43,13 @@ namespace SideTOCer
 
         // Markdigパイプライン
         private readonly MarkdownPipeline _pipeline = new MarkdownPipelineBuilder()
+            .UseAutoIdentifiers(AutoIdentifierOptions.GitHub)
             .UseAdvancedExtensions()
             .UseSourcePos()
             .Build();
 
         private readonly MarkdownPipeline _exportPipeline = new MarkdownPipelineBuilder()
+            .UseAutoIdentifiers(AutoIdentifierOptions.GitHub)
             .UseAdvancedExtensions()
             .Build();
 
@@ -80,6 +83,7 @@ namespace SideTOCer
         // デバウンス用タイマー
         private System.Windows.Threading.DispatcherTimer? _debounce;
         private bool _isWebViewReady;
+        private bool _allowPreviewNavigation;
         private int _renderVersion;
         private bool _isInitialized;
         private bool _isRendering; // レンダリング中フラグ
@@ -271,6 +275,62 @@ namespace SideTOCer
             }
             """;
 
+        private const string LinkHandlingScript = """
+            function setupPreviewLinkHandling() {
+                if (window.__sidetocerLinkHandlerBound) return;
+                window.__sidetocerLinkHandlerBound = true;
+
+                document.addEventListener('click', e => {
+                    if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+
+                    const anchor = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+                    if (!anchor) return;
+
+                    const root = document.getElementById('markdown-body') || document.querySelector('main');
+                    if (!root || !root.contains(anchor)) return;
+
+                    const rawHref = (anchor.getAttribute('href') || '').trim();
+                    if (!rawHref) {
+                        e.preventDefault();
+                        return;
+                    }
+
+                    // ページ内アンカーはスクロールのみ行い、ページ遷移（真っ白化）を防ぐ
+                    if (rawHref.charAt(0) === '#') {
+                        e.preventDefault();
+                        let id = rawHref.slice(1);
+                        try { id = decodeURIComponent(id); } catch (err) { /* そのまま */ }
+
+                        if (!id) {
+                            const scroller = anchor.closest('#preview-scroll');
+                            if (scroller) scroller.scrollTo({ top: 0, behavior: 'smooth' });
+                            else window.scrollTo({ top: 0, behavior: 'smooth' });
+                            return;
+                        }
+
+                        const target = document.getElementById(id);
+                        if (!target) return;
+
+                        let parent = target;
+                        while (parent && parent !== document.body) {
+                            if (parent.tagName === 'DETAILS') parent.open = true;
+                            parent = parent.parentElement;
+                        }
+                        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        return;
+                    }
+
+                    // 外部リンクは新しいウィンドウ要求として外部ブラウザへ渡す
+                    e.preventDefault();
+                    const lower = rawHref.toLowerCase();
+                    if (lower.indexOf('http://') === 0 || lower.indexOf('https://') === 0 || lower.indexOf('mailto:') === 0) {
+                        window.open(rawHref, '_blank', 'noopener,noreferrer');
+                    }
+                    // 無効なリンクや相対パスは何もしない（プレビューを遷移させない）
+                });
+            }
+            """;
+
         private const string HtmlTemplate = """
             <!DOCTYPE html>
             <html lang="ja">
@@ -298,6 +358,7 @@ namespace SideTOCer
             li{line-height:1.8;margin-bottom:4px}
             ul ul,ul ol,ol ul,ol ol{margin:4px 0}
             blockquote{border-left:4px solid #1a56db;padding:10px 18px;margin:20px 0;background:#f0f4ff}
+            blockquote>:last-child{margin-bottom:0}
             a{color:#1a56db}
             strong{font-weight:700}em{font-style:italic;color:#595959}
             hr{border:none;border-top:2px solid #cccccc;margin:32px 0}
@@ -462,6 +523,7 @@ namespace SideTOCer
 
             {{CODE_BLOCK_SCRIPT}}
             {{IMAGE_LIGHTBOX_SCRIPT}}
+            {{LINK_HANDLING_SCRIPT}}
 
             function initMermaid() {
                 if (typeof mermaid !== 'undefined') {
@@ -592,6 +654,8 @@ namespace SideTOCer
                 if (window.getSelection().isCollapsed) return;
                 syncSelection();
             };
+
+            setupPreviewLinkHandling();
             </script>
             </body>
             </html>
@@ -801,10 +865,17 @@ namespace SideTOCer
         /// </summary>
         private void CoreWebView2_NavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
         {
-            // http, https プロトコルのみを外部ブラウザで開く
-            if (e.Uri.StartsWith("http://") || e.Uri.StartsWith("https://"))
+            // プレビュー用ドキュメントの読み込み中のみ遷移を許可する
+            if (_allowPreviewNavigation) return;
+
+            // リンククリックなどによる予期しないページ遷移をすべて止め、真っ白化を防ぐ
+            e.Cancel = true;
+
+            // http, https, mailto は外部ブラウザ（既定のアプリ）で開く
+            if (e.Uri.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                e.Uri.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                e.Uri.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase))
             {
-                e.Cancel = true;
                 try
                 {
                     Process.Start(new ProcessStartInfo(e.Uri) { UseShellExecute = true });
@@ -823,6 +894,12 @@ namespace SideTOCer
         private void CoreWebView2_NewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs e)
         {
             e.Handled = true;
+            if (!(e.Uri.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                  e.Uri.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                  e.Uri.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase)))
+            {
+                return;
+            }
             try
             {
                 Process.Start(new ProcessStartInfo(e.Uri) { UseShellExecute = true });
@@ -913,6 +990,21 @@ namespace SideTOCer
         /// </summary>
         private async Task LoadPreviewDocumentAsync()
         {
+            await NavigatePreviewToHtmlAsync(
+                HtmlTemplate
+                    .Replace("{{BODY}}", "")
+                    .Replace("{{CODE_BLOCK_CSS}}", CodeBlockCss)
+                    .Replace("{{CODE_BLOCK_SCRIPT}}", CodeBlockScript)
+                    .Replace("{{IMAGE_LIGHTBOX_CSS}}", ImageLightboxCss)
+                    .Replace("{{IMAGE_LIGHTBOX_SCRIPT}}", ImageLightboxScript)
+                    .Replace("{{LINK_HANDLING_SCRIPT}}", LinkHandlingScript));
+        }
+
+        /// <summary>
+        /// プレビュー用HTMLを読み込み、読み込み完了まで待機します。
+        /// </summary>
+        private async Task NavigatePreviewToHtmlAsync(string html)
+        {
             var navigationCompleted = new TaskCompletionSource();
 
             void OnNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
@@ -922,14 +1014,16 @@ namespace SideTOCer
             }
 
             Preview.NavigationCompleted += OnNavigationCompleted;
-            Preview.NavigateToString(
-                HtmlTemplate
-                    .Replace("{{BODY}}", "")
-                    .Replace("{{CODE_BLOCK_CSS}}", CodeBlockCss)
-                    .Replace("{{CODE_BLOCK_SCRIPT}}", CodeBlockScript)
-                    .Replace("{{IMAGE_LIGHTBOX_CSS}}", ImageLightboxCss)
-                    .Replace("{{IMAGE_LIGHTBOX_SCRIPT}}", ImageLightboxScript));
-            await navigationCompleted.Task;
+            _allowPreviewNavigation = true;
+            try
+            {
+                Preview.NavigateToString(html);
+                await navigationCompleted.Task;
+            }
+            finally
+            {
+                _allowPreviewNavigation = false;
+            }
         }
 
         /// <summary>
@@ -1082,8 +1176,9 @@ namespace SideTOCer
                         .Replace("{{CODE_BLOCK_CSS}}", CodeBlockCss)
                         .Replace("{{CODE_BLOCK_SCRIPT}}", CodeBlockScript)
                         .Replace("{{IMAGE_LIGHTBOX_CSS}}", ImageLightboxCss)
-                        .Replace("{{IMAGE_LIGHTBOX_SCRIPT}}", ImageLightboxScript);
-                    Preview.NavigateToString(fullHtml);
+                        .Replace("{{IMAGE_LIGHTBOX_SCRIPT}}", ImageLightboxScript)
+                        .Replace("{{LINK_HANDLING_SCRIPT}}", LinkHandlingScript);
+                    await NavigatePreviewToHtmlAsync(fullHtml);
                 }
             }
             catch (Exception ex)
@@ -1399,6 +1494,7 @@ namespace SideTOCer
                 "li{line-height:1.8;margin-bottom:4px}" +
                 "ul ul,ul ol,ol ul,ol ol{margin:4px 0}" +
                 "blockquote{border-left:4px solid #1a56db;padding:10px 18px;margin:20px 0;background:#f0f4ff}" +
+                "blockquote>:last-child{margin-bottom:0}" +
                 "a{color:#1a56db}strong{font-weight:700}em{font-style:italic;color:#595959}" +
                 "hr{border:none;border-top:2px solid #cccccc;margin:32px 0}" +
                 ".table-scroll{max-width:100%;overflow-x:auto;margin:20px 0}" +
@@ -1539,6 +1635,7 @@ namespace SideTOCer
             exportHtml.AppendLine("function setAllDetails(open) { document.querySelectorAll('details').forEach(d => d.open = open); }");
             exportHtml.AppendLine(CodeBlockScript);
             exportHtml.AppendLine(ImageLightboxScript);
+            exportHtml.AppendLine(LinkHandlingScript);
             exportHtml.AppendLine("function setupTocScrollSpy() {");
             exportHtml.AppendLine("  const nav = document.querySelector('nav');");
             exportHtml.AppendLine("  if (!nav) return;");
@@ -1595,6 +1692,7 @@ namespace SideTOCer
             exportHtml.AppendLine("setupTocScrollSpy();");
             exportHtml.AppendLine("decorateCodeBlocks();");
             exportHtml.AppendLine("decorateImages();");
+            exportHtml.AppendLine("setupPreviewLinkHandling();");
             exportHtml.AppendLine("function initMermaid() {");
             exportHtml.AppendLine("  if (typeof mermaid !== 'undefined') {");
             exportHtml.AppendLine("    const isDark = document.body.classList.contains('dark-mode');");
@@ -2308,6 +2406,9 @@ namespace SideTOCer
                 "</details>\n\n" +
                 "### リンク\n\n" +
                 "URLリンクの例: [GitHub - OtabiHirohito](https://github.com/OtabiHirohito \"制作者\")\n\n" +
+                "### 見出しへのジャンプ\n\n" +
+                "[使い方へジャンプ](#使い方)   \n" +
+                "`[表示名](#見出しID)` と書くと、クリックでその見出しへジャンプします。見出しIDは小文字化・記号除去・空白を `-` に変換したGitHub風で、例えば絵文字付きの `## 📋 動作要件` は `-動作要件` になります。\n\n" +
                 "### 注釈\n\n" +
                 "注釈[^1]もサポートしています。\n\n" +
                 "[^1]: ここに注釈の内容が表示されます。\n\n" +

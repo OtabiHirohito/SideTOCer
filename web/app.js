@@ -336,6 +336,60 @@ function setupBackToTopButton() {
     update();
 }
 
+function setupPreviewLinkHandling() {
+    if (window.__sidetocerLinkHandlerBound) return;
+    window.__sidetocerLinkHandlerBound = true;
+
+    document.addEventListener('click', function (e) {
+        if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+
+        const anchor = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+        if (!anchor) return;
+
+        const root = document.getElementById('markdown-body') || document.querySelector('main');
+        if (!root || !root.contains(anchor)) return;
+
+        const rawHref = (anchor.getAttribute('href') || '').trim();
+        if (!rawHref) {
+            e.preventDefault();
+            return;
+        }
+
+        // ページ内アンカーはスクロールのみ行い、ページ遷移（真っ白化）を防ぐ
+        if (rawHref.charAt(0) === '#') {
+            e.preventDefault();
+            let id = rawHref.slice(1);
+            try { id = decodeURIComponent(id); } catch (err) { /* そのまま */ }
+
+            if (!id) {
+                const scroller = anchor.closest('#preview-scroll');
+                if (scroller) scroller.scrollTo({ top: 0, behavior: 'smooth' });
+                else window.scrollTo({ top: 0, behavior: 'smooth' });
+                return;
+            }
+
+            const target = document.getElementById(id);
+            if (!target) return; // 無効なアンカーは何もしない
+
+            let parent = target;
+            while (parent && parent !== document.body) {
+                if (parent.tagName === 'DETAILS') parent.open = true;
+                parent = parent.parentElement;
+            }
+            target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            return;
+        }
+
+        // 外部リンクは新しいタブ／外部ブラウザで開く
+        e.preventDefault();
+        const lower = rawHref.toLowerCase();
+        if (lower.indexOf('http://') === 0 || lower.indexOf('https://') === 0 || lower.indexOf('mailto:') === 0) {
+            window.open(rawHref, '_blank', 'noopener,noreferrer');
+        }
+        // 無効なリンクや相対パスは何もしない（ページを遷移させない）
+    });
+}
+
 /* =========================================================================
  * Markdown パーサー
  * ========================================================================= */
@@ -496,12 +550,11 @@ function registerContainerRule(instance) {
 }
 
 function slugify(text) {
+    // Markdig の GitHub 風 ID に合わせる（絵文字などの記号を除去した後も空白を残す）
     return String(text)
-        .trim()
         .toLowerCase()
         .replace(/<[^>]*>/g, '')
         .replace(/[^\p{L}\p{N}\s\-_]/gu, '')
-        .trim()
         .replace(/\s+/g, '-');
 }
 
@@ -1666,7 +1719,8 @@ function buildExportScript() {
         initMermaid,
         renderMermaidDiagrams,
         setupExportTocScrollSpy,
-        setupBackToTopButton
+        setupBackToTopButton,
+        setupPreviewLinkHandling
     ];
 
     return functions.map(function (fn) { return fn.toString(); }).join('\n\n') +
@@ -1674,7 +1728,8 @@ function buildExportScript() {
         '\ndecorateCodeBlocks();' +
         '\ndecorateImages();' +
         '\nrenderMermaidDiagrams();' +
-        '\nsetupBackToTopButton();\n';
+        '\nsetupBackToTopButton();' +
+        '\nsetupPreviewLinkHandling();\n';
 }
 
 async function buildSourceScript(markdown) {
@@ -2396,6 +2451,7 @@ function init() {
     cacheElements();
     applySettingsToUI();
     setupEvents();
+    setupPreviewLinkHandling();
     setupSplitter();
 
     const draft = loadDraft();
@@ -2477,6 +2533,15 @@ const SAMPLE_MD = [
     '',
     '> markdown-it によりGFM準拠のMarkdownを変換します。',
     '',
+    '### リンク',
+    '',
+    'URLリンクの例: [GitHub - OtabiHirohito](https://github.com/OtabiHirohito "制作者")',
+    '',
+    '### 見出しへのジャンプ',
+    '',
+    '[使い方へジャンプ](#使い方)  ',
+    '`[表示名](#見出しID)` と書くと、クリックでその見出しへジャンプします。見出しIDは小文字化・記号除去・空白を `-` に変換したGitHub風で、例えば絵文字付きの `## 📋 動作要件` は `-動作要件` になります。',
+    '',
     '### アコーディオン',
     '',
     '<details>',
@@ -2535,6 +2600,7 @@ const EXPORT_CSS = [
     "li{line-height:1.8;margin-bottom:4px}",
     "ul ul,ul ol,ol ul,ol ol{margin:4px 0}",
     "blockquote{border-left:4px solid #1a56db;padding:10px 18px;margin:20px 0;background:#f0f4ff}",
+    "blockquote>:last-child{margin-bottom:0}",
     "a{color:#1a56db}strong{font-weight:700}em{font-style:italic;color:#595959}",
     "hr{border:none;border-top:2px solid #cccccc;margin:32px 0}",
     ".table-scroll{max-width:100%;overflow-x:auto;margin:20px 0}",
